@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="100%" height="100%">
+  <rect width="128" height="128" rx="28" fill="#00a884"/>
+  <g transform="translate(24, 24) scale(0.625)" fill="#ffffff">
+    <!-- Play loop / GIF icon -->
+    <path d="M104 20H24C12.95 20 4 28.95 4 40v48c0 11.05 8.95 20 20 20h80c11.05 0 20-8.95 20-20V40c0-11.05-8.95-20-20-20zm-54 62H35V46h15v8H43v6h6v8h-6v8h7v6zm16 0h-8V46h8v36zm28-22h-11v6h9v8h-9v8h11v8H78V46h16v8z"/>
+  </g>
+</svg>
