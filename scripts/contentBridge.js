@@ -1,25 +1,32 @@
 /**
  * WAllie - REanimated: Content Script Bridge (Isolated World)
- * Injects mp4-muxer.js and mainWorld.js into WhatsApp Web's execution context,
+ * Injects mp4-muxer.js and mainWorld.js sequentially into WhatsApp Web's execution context,
  * and bridges postMessage calls to background service worker for CORS-free fetches.
  */
 
-function injectScript(relPath, id) {
-  if (document.getElementById(id)) return;
+function injectScript(relPath, id, callback) {
+  if (document.getElementById(id)) {
+    if (callback) callback();
+    return;
+  }
   try {
     const script = document.createElement("script");
     script.id = id;
     script.src = chrome.runtime.getURL(relPath);
+    script.onload = () => {
+      script.remove();
+      if (callback) callback();
+    };
     (document.head || document.documentElement).appendChild(script);
-    script.onload = () => script.remove();
   } catch (err) {
     console.warn("[REanimated-bridge] Failed to inject " + relPath + ":", err);
   }
 }
 
 function initInjection() {
-  injectScript("scripts/mp4-muxer.js", "wa-gif-selector-mp4-muxer");
-  injectScript("scripts/mainWorld.js", "wa-gif-selector-main-world");
+  injectScript("scripts/mp4-muxer.js", "wa-gif-selector-mp4-muxer", () => {
+    injectScript("scripts/mainWorld.js", "wa-gif-selector-main-world");
+  });
 }
 
 initInjection();

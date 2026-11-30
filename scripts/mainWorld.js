@@ -7,7 +7,13 @@
  */
 
 (() => {
-  if (window.__wallie_reanimated_initialized) return;
+  if (window.__wallie_reanimated_initialized) {
+    console.log("[WAllie - REanimated] Already initialized, re-running hooks.");
+    if (typeof window.__wallie_rehook === "function") {
+      window.__wallie_rehook();
+    }
+    return;
+  }
   window.__wallie_reanimated_initialized = true;
 
   console.log("[WAllie - REanimated] Main world script initialized.");
@@ -36,7 +42,8 @@
         "border: 1px solid rgba(255,255,255,0.1)",
         "pointer-events: none"
       ].join(";");
-      document.body.appendChild(toast);
+      const targetParent = document.body || document.documentElement;
+      targetParent.appendChild(toast);
     }
     toast.textContent = text;
     toast.style.opacity = "1";
@@ -51,11 +58,13 @@
   // Cleanup helper for WhatsApp / WAllie drop overlay
   function cleanupDropOverlay() {
     try {
-      document.body.classList.remove("wallie-file-dragging");
+      if (document.body) {
+        document.body.classList.remove("wallie-file-dragging");
+      }
 
       // Dispatch dragleave so React component resets isDragging state
       const leaveEvt = new DragEvent("dragleave", { bubbles: true, cancelable: true });
-      const chatPanel = document.querySelector("#main") || document.body;
+      const chatPanel = document.querySelector("#main") || document.body || document.documentElement;
       chatPanel.dispatchEvent(leaveEvt);
       document.dispatchEvent(leaveEvt);
       window.dispatchEvent(leaveEvt);
@@ -124,20 +133,21 @@
     await decoder.tracks.ready;
 
     const track = decoder.tracks.selectedTrack;
+    if (!track) throw new Error("No image tracks found in GIF file.");
+
     const frameCount = track.frameCount;
-    if (!frameCount || frameCount <= 0) {
-      throw new Error("GIF contains no decodable frames.");
-    }
+    if (frameCount === 0) throw new Error("GIF contains 0 frames.");
 
-    // Decode first frame to inspect natural dimensions
-    const firstFrame = await decoder.decode({ frameIndex: 0 });
-    let w = firstFrame.image.displayWidth;
-    let h = firstFrame.image.displayHeight;
-    firstFrame.image.close();
+    // Decode first frame to get natural dimensions
+    const firstFrameResult = await decoder.decode({ frameIndex: 0 });
+    let w = firstFrameResult.image.displayWidth;
+    let h = firstFrameResult.image.displayHeight;
+    firstFrameResult.image.close();
 
-    // H.264 profile requires even width and height
-    w = (w % 2 !== 0) ? w + 1 : w;
-    h = (h % 2 !== 0) ? h + 1 : h;
+    // H.264 Baseline requires even dimensions
+    if (w % 2 !== 0) w -= 1;
+    if (h % 2 !== 0) h -= 1;
+    if (w <= 0 || h <= 0) throw new Error("Invalid GIF dimensions: " + w + "x" + h);
 
     const muxer = new Mp4Muxer.Muxer({
       target: new Mp4Muxer.ArrayBufferTarget(),
@@ -238,128 +248,226 @@
     }
   }
 
-  // 1. Drag & Drop Interceptor via WAWebEventFiles.getFiles
-  try {
-    const EventFiles = window.require("WAWebEventFiles");
-    if (EventFiles && !EventFiles.__wallieHooked) {
-      const origGetFiles = EventFiles.getFiles;
-      EventFiles.getFiles = async function(event, r) {
-        const dt = event?.dataTransfer;
-        const files = dt?.files;
-        if (files && files.length > 0) {
-          let gifFile = null;
-          for (let i = 0; i < files.length; i++) {
-            const f = files[i];
-            if (f.name.toLowerCase().endsWith(".gif") || f.type === "image/gif") {
-              gifFile = f;
-              break;
-            }
-          }
+  // 1. CAPTURE-PHASE DROP INTERCEPTOR
+  // Runs before any other listener (including WAllie desktop preload and WhatsApp default handlers)
+  window.addEventListener("drop", async (e) => {
+    const dt = e.dataTransfer;
+    const files = dt?.files;
+    if (!files || files.length === 0) return;
 
-          if (gifFile) {
-            console.log("[REanimated] Intercepted GIF in EventFiles.getFiles:", gifFile.name);
-            showToast("Converting dropped GIF to native WhatsApp GIF...");
+    let gifFile = null;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (f.name.toLowerCase().endsWith(".gif") || f.type === "image/gif") {
+        gifFile = f;
+        break;
+      }
+    }
 
-            (async () => {
-              try {
-                cleanupDropOverlay();
-                const mp4Blob = await gifToMp4(gifFile, (current, total) => {
-                  showToast("Converting frames (" + current + "/" + total + ")...");
-                });
-                const filename = gifFile.name.replace(/\.gif$/i, ".mp4");
-                await attachMp4AsGif(mp4Blob, filename, gifFile.name);
-                showToast("GIF attached successfully!");
-                setTimeout(cleanupDropOverlay, 100);
-              } catch (err) {
-                console.error("[REanimated] Conversion failed:", err);
-                showToast("Failed to convert GIF: " + err.message);
+    if (!gifFile) return;
+
+    // We have a dropped GIF! Intercept and prevent default handling as a static image
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+
+    cleanupDropOverlay();
+    console.log("[REanimated] Intercepted dropped GIF in window capture:", gifFile.name);
+    showToast("Converting dropped GIF to native WhatsApp GIF...");
+
+    try {
+      const mp4Blob = await gifToMp4(gifFile, (current, total) => {
+        showToast("Converting frames (" + current + "/" + total + ")...");
+      });
+      const filename = gifFile.name.replace(/\.gif$/i, ".mp4");
+      await attachMp4AsGif(mp4Blob, filename, gifFile.name);
+      showToast("GIF attached successfully!");
+      cleanupDropOverlay();
+    } catch (err) {
+      console.error("[REanimated] Conversion failed:", err);
+      showToast("Failed to convert GIF: " + err.message);
+    }
+  }, true); // Use CAPTURE phase so this fires before WAllie's bubble drop handler!
+
+  // Drag overlay cleanup handlers
+  window.addEventListener("dragleave", cleanupDropOverlay, true);
+  window.addEventListener("dragend", cleanupDropOverlay, true);
+
+  // 2. WEBPACK MODULE HOOKS WITH RESILIENT RETRY POLLING
+  function initWebpackHooks() {
+    function tryHook() {
+      try {
+        if (typeof window.require !== "function") return false;
+
+        let allHooked = true;
+
+        // Hook WAWebEventFiles.getFiles
+        try {
+          const EventFiles = window.require("WAWebEventFiles");
+          if (EventFiles && !EventFiles.__wallieHooked) {
+            const origGetFiles = EventFiles.getFiles;
+            EventFiles.getFiles = async function(event, r) {
+              const dt = event?.dataTransfer;
+              const files = dt?.files;
+              if (files && files.length > 0) {
+                let gifFile = null;
+                for (let i = 0; i < files.length; i++) {
+                  const f = files[i];
+                  if (f.name.toLowerCase().endsWith(".gif") || f.type === "image/gif") {
+                    gifFile = f;
+                    break;
+                  }
+                }
+
+                if (gifFile) {
+                  cleanupDropOverlay();
+                  showToast("Converting dropped GIF to native WhatsApp GIF...");
+
+                  try {
+                    const mp4Blob = await gifToMp4(gifFile, (current, total) => {
+                      showToast("Converting frames (" + current + "/" + total + ")...");
+                    });
+                    const filename = gifFile.name.replace(/\.gif$/i, ".mp4");
+                    await attachMp4AsGif(mp4Blob, filename, gifFile.name);
+                    showToast("GIF attached successfully!");
+                    cleanupDropOverlay();
+                  } catch (err) {
+                    console.error("[REanimated] Conversion failed:", err);
+                    showToast("Failed to convert GIF: " + err.message);
+                  }
+
+                  return [];
+                }
               }
-            })();
-
-            // Return empty array to WhatsApp so it does not attach as static image
-            return [];
+              return origGetFiles.apply(this, arguments);
+            };
+            EventFiles.__wallieHooked = true;
+            console.log("[REanimated] WAWebEventFiles.getFiles hooked successfully!");
           }
+        } catch (efErr) {
+          allHooked = false;
         }
-        return origGetFiles.apply(this, arguments);
-      };
-      EventFiles.__wallieHooked = true;
-      console.log("[REanimated] WAWebEventFiles.getFiles hooked successfully!");
+
+        // Hook AttachMedia.prototype.sendToChat
+        try {
+          const AttachMedia = window.require("WAWebAttachMediaModel")?.AttachMedia;
+          if (AttachMedia && !AttachMedia.prototype.__wallieHooked) {
+            const origSendToChat = AttachMedia.prototype.sendToChat;
+            AttachMedia.prototype.sendToChat = function(args) {
+              if (this.isGif) {
+                if (this.mediaPrep && this.mediaPrep.mediaData) {
+                  this.mediaPrep.mediaData.set({
+                    isGif: true,
+                    gifAttribution: this.gifAttribution || 0
+                  });
+                }
+                if (args && args.options) {
+                  args.options.isGif = true;
+                  if (args.options.placeholderProps) {
+                    args.options.placeholderProps.isGif = true;
+                    args.options.placeholderProps.gifAttribution = this.gifAttribution || 0;
+                  }
+                }
+              }
+              return origSendToChat.apply(this, arguments);
+            };
+            AttachMedia.prototype.__wallieHooked = true;
+            console.log("[REanimated] AttachMedia hooked successfully!");
+          }
+        } catch (amErr) {
+          allHooked = false;
+        }
+
+        // Hook MediaPrep.prototype.sendToChat
+        try {
+          const MediaPrep = window.require("WAWebMediaPrep");
+          if (MediaPrep && !MediaPrep.prototype.__wallieHooked) {
+            const origPrepSend = MediaPrep.prototype.sendToChat;
+            MediaPrep.prototype.sendToChat = function(args) {
+              if (this.mediaData && this.mediaData.isGif) {
+                this.mediaData.set({
+                  isGif: true,
+                  gifAttribution: this.mediaData.gifAttribution || 0
+                });
+                if (args && args.options) {
+                  args.options.isGif = true;
+                  if (args.options.placeholderProps) {
+                    args.options.placeholderProps.isGif = true;
+                    args.options.placeholderProps.gifAttribution = this.mediaData.gifAttribution || 0;
+                  }
+                }
+              }
+              return origPrepSend.apply(this, arguments);
+            };
+            MediaPrep.prototype.__wallieHooked = true;
+            console.log("[REanimated] MediaPrep hooked successfully!");
+          }
+        } catch (mpErr) {
+          allHooked = false;
+        }
+
+        return allHooked;
+      } catch (err) {
+        return false;
+      }
     }
-  } catch (err) {
-    console.warn("[REanimated] Failed to hook WAWebEventFiles:", err);
+
+    window.__wallie_rehook = tryHook;
+
+    if (!tryHook()) {
+      const interval = setInterval(() => {
+        if (tryHook()) clearInterval(interval);
+      }, 300);
+      setTimeout(() => clearInterval(interval), 60000);
+    }
   }
 
-  // Bubble-phase drop listener for overlay cleanup
-  window.addEventListener("drop", () => {
-    setTimeout(cleanupDropOverlay, 30);
-  }, false);
+  initWebpackHooks();
 
-  // 2. Video to GIF Toggle Ribbon + Hook sendToChat
-  try {
-    const AttachMedia = window.require("WAWebAttachMediaModel")?.AttachMedia;
-    if (AttachMedia && !AttachMedia.prototype.__wallieHooked) {
-      const origSendToChat = AttachMedia.prototype.sendToChat;
-      AttachMedia.prototype.sendToChat = function(args) {
-        if (this.isGif) {
-          if (this.mediaPrep && this.mediaPrep.mediaData) {
-            this.mediaPrep.mediaData.set({
-              isGif: true,
-              gifAttribution: this.gifAttribution || 0
-            });
-          }
-          if (args && args.options) {
-            args.options.isGif = true;
-            if (args.options.placeholderProps) {
-              args.options.placeholderProps.isGif = true;
-              args.options.placeholderProps.gifAttribution = this.gifAttribution || 0;
-            }
-          }
-        }
-        return origSendToChat.apply(this, arguments);
-      };
-      AttachMedia.prototype.__wallieHooked = true;
-    }
-
-    const MediaPrep = window.require("WAWebMediaPrep");
-    if (MediaPrep && !MediaPrep.prototype.__wallieHooked) {
-      const origPrepSend = MediaPrep.prototype.sendToChat;
-      MediaPrep.prototype.sendToChat = function(args) {
-        if (this.mediaData && this.mediaData.isGif) {
-          this.mediaData.set({
-            isGif: true,
-            gifAttribution: this.mediaData.gifAttribution || 0
-          });
-          if (args && args.options) {
-            args.options.isGif = true;
-            if (args.options.placeholderProps) {
-              args.options.placeholderProps.isGif = true;
-              args.options.placeholderProps.gifAttribution = this.mediaData.gifAttribution || 0;
-            }
-          }
-        }
-        return origPrepSend.apply(this, arguments);
-      };
-      MediaPrep.prototype.__wallieHooked = true;
-    }
-  } catch (hookErr) {
-    console.warn("[REanimated] Error hooking sendToChat:", hookErr);
-  }
-
+  // 3. VIDEO / GIF TOGGLE RIBBON IN MEDIA EDITOR DRAWER
   function checkMediaEditorVideo() {
-    const chat = window.require("WAWebChatCollection")?.ChatCollection?.getActive();
-    const c = chat?.attachMediaContents;
-    const active = c?.getActive?.();
-    const toggle = document.getElementById("wallie-gif-video-toggle");
+    try {
+      if (typeof window.require !== "function") return;
+      const chat = window.require("WAWebChatCollection")?.ChatCollection?.getActive();
+      const c = chat?.attachMediaContents;
+      const active = c?.getActive?.();
+      const existingToggle = document.getElementById("wallie-gif-video-toggle");
 
-    if (!active || active.type !== "video") {
-      if (toggle) toggle.remove();
-      return;
-    }
+      if (!active || active.type !== "video") {
+        if (existingToggle) existingToggle.remove();
+        return;
+      }
 
-    // Find the header controls area in the media drawer
-    const closeBtn = document.querySelector('[data-animate-attach-media]')?.parentElement?.querySelector('[aria-label="Close"]');
-    const header = closeBtn ? closeBtn.parentElement : null;
-    if (header && !document.getElementById("wallie-gif-video-toggle")) {
+      function updateToggleUI(container, model) {
+        const isGif = !!model.isGif;
+        container.innerHTML =
+          '<span style="color: ' + (!isGif ? '#00a884' : '#8696a0') + ';">VIDEO</span>' +
+          '<span style="color: #667781;">/</span>' +
+          '<span style="color: ' + (isGif ? '#00a884' : '#8696a0') + ';">GIF</span>';
+      }
+
+      if (existingToggle && document.contains(existingToggle)) {
+        updateToggleUI(existingToggle, active);
+        return;
+      }
+
+      // Locate header area in media drawer
+      // Multiple resilient selector strategies:
+      let header = null;
+      const attachContainer = document.querySelector('[data-animate-attach-media]');
+      if (attachContainer) {
+        const closeBtn = attachContainer.querySelector('[aria-label="Close"], [aria-label*="Close"], [data-icon="x"], [data-icon="x-alt"], button');
+        header = closeBtn?.parentElement || attachContainer.querySelector('header') || attachContainer;
+      } else {
+        // Fallback: search for dialog or modal popup header
+        const closeBtn = document.querySelector('[data-icon="x"]')?.closest('button') || document.querySelector('[aria-label="Close"]');
+        if (closeBtn && closeBtn.closest('[data-animate-modal-popup], [role="dialog"], [tabindex="-1"]')) {
+          header = closeBtn.parentElement;
+        }
+      }
+
+      if (!header) return;
+
       const toggleContainer = document.createElement("div");
       toggleContainer.id = "wallie-gif-video-toggle";
       toggleContainer.style.cssText = [
@@ -379,14 +487,6 @@
         "transition: all 0.2s ease"
       ].join(";");
 
-      function updateToggleUI() {
-        const isGif = !!active.isGif;
-        toggleContainer.innerHTML =
-          '<span style="color: ' + (!isGif ? '#00a884' : '#8696a0') + ';">VIDEO</span>' +
-          '<span style="color: #667781;">/</span>' +
-          '<span style="color: ' + (isGif ? '#00a884' : '#8696a0') + ';">GIF</span>';
-      }
-
       toggleContainer.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -405,16 +505,18 @@
           });
         }
 
-        updateToggleUI();
+        updateToggleUI(toggleContainer, active);
         showToast(nextState ? "Sending as looping GIF (no audio)" : "Sending as standard video");
       };
 
-      updateToggleUI();
+      updateToggleUI(toggleContainer, active);
       header.appendChild(toggleContainer);
+    } catch (e) {
+      console.warn("[REanimated] checkMediaEditorVideo error:", e);
     }
   }
 
-  // 3. Composer URL detection + Interactive Progress Button
+  // 4. COMPOSER URL DETECTION + INTERACTIVE PROGRESS BUTTON
   const SPINNER_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="animation: wallie-spin 0.8s linear infinite;"><style>@keyframes wallie-spin { 100% { transform: rotate(360deg); } }</style><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>';
   const GIF_ICON_SVG = '<svg width="18" height="18" viewBox="0 0 128 128" fill="currentColor"><path d="M 21.86 48.93 L 25.44 48.93 L 16.95 76.05 L 13.39 76.05 Z M 40.49 57.58 L 40.49 47.91 L 46.28 47.91 L 46.28 72.99 L 40.49 72.99 L 40.49 70.38 C 39.69 71.44 38.82 72.22 37.86 72.72 C 36.90 73.21 35.80 73.46 34.55 73.46 C 32.32 73.46 30.49 72.58 29.07 70.82 C 27.64 69.05 26.92 66.77 26.92 63.99 C 26.92 61.20 27.64 58.92 29.07 57.16 C 30.49 55.39 32.32 54.51 34.55 54.51 C 35.79 54.51 36.89 54.76 37.85 55.26 C 38.81 55.76 39.69 56.53 40.49 57.58 Z M 36.69 69.27 C 37.92 69.27 38.85 68.83 39.50 67.93 C 40.16 67.02 40.49 65.71 40.49 63.99 C 40.49 62.27 40.16 60.96 39.50 60.05 C 38.85 59.15 37.92 58.69 36.69 58.69 C 35.46 58.69 34.52 59.15 33.86 60.05 C 33.21 60.96 32.89 62.27 32.89 63.99 C 32.89 65.71 33.21 67.02 33.86 67.93 C 34.52 68.83 35.46 69.27 36.69 69.27 Z M 54.09 65.27 L 60.04 59.07 L 50.95 59.07 L 50.95 54.94 L 66.69 54.94 L 66.69 58.97 L 59.95 65.96 C 61.69 66.06 63.02 66.24 63.95 66.47 C 65.30 66.83 66.44 67.61 67.37 68.83 C 68.20 69.93 68.62 71.25 68.62 72.79 C 68.62 75.17 67.71 76.98 65.89 78.21 C 64.05 79.46 61.39 80.08 57.89 80.08 C 56.66 80.08 55.42 79.98 54.19 79.79 C 52.94 79.59 51.70 79.29 50.50 78.88 L 50.50 74.10 C 51.65 74.68 52.81 75.12 53.97 75.41 C 55.10 75.71 56.22 75.86 57.33 75.86 C 58.97 75.86 60.23 75.58 61.11 75.01 C 61.98 74.43 62.42 73.61 62.42 72.55 C 62.42 71.46 61.97 70.63 61.08 70.05 C 60.18 69.50 58.86 69.22 57.11 69.22 L 54.09 69.22 Z M 85.43 69.21 L 85.43 72.99 L 72.97 72.99 L 72.97 69.21 L 76.43 69.21 L 76.43 58.72 L 72.97 58.72 L 72.97 54.94 L 85.43 54.94 L 85.43 58.72 L 82.20 58.72 L 82.20 69.21 Z M 102.84 47.91 L 102.84 51.71 L 99.65 51.71 C 98.84 51.71 98.27 51.86 97.95 52.15 C 97.63 52.44 97.47 52.95 97.47 53.69 L 97.47 54.94 L 102.40 54.94 L 102.40 59.07 L 97.47 59.07 L 97.47 72.99 L 91.70 72.99 L 91.70 59.07 L 88.83 59.07 L 88.83 54.94 L 91.70 54.94 L 91.70 53.69 C 91.70 51.72 92.25 50.27 93.34 49.33 C 94.43 48.39 96.13 47.91 98.43 47.91 Z M 111.03 48.93 L 114.61 48.93 L 106.12 76.05 L 102.56 76.05 Z"/></svg>';
 
@@ -457,7 +559,8 @@
         badge.innerHTML = GIF_ICON_SVG + '<span>Attach as GIF</span>';
         badge.onmouseenter = () => { if (!badge.__isLoading) badge.style.transform = "scale(1.05)"; };
         badge.onmouseleave = () => { if (!badge.__isLoading) badge.style.transform = "scale(1.0)"; };
-        document.body.appendChild(badge);
+        const targetParent = document.body || document.documentElement;
+        targetParent.appendChild(badge);
       }
 
       badge.style.display = "flex";
@@ -478,7 +581,6 @@
         setButtonState(SPINNER_SVG, "Downloading GIF...");
 
         try {
-          // Fetch via extension background service worker (immune to webpage CSP & CORS)
           const { blob, contentType } = await fetchMediaViaBridge(detectedUrl);
 
           let mp4Blob = blob;
@@ -510,11 +612,15 @@
   document.addEventListener("input", checkComposerText, true);
   document.addEventListener("keyup", checkComposerText, true);
 
-  // Observer for media drawer UI (VIDEO/GIF toggle)
+  // 5. OBSERVER FOR MEDIA DRAWER & DOM MUTATIONS
+  // Safely observes document.documentElement (never null at document_start)
   const drawerObserver = new MutationObserver(() => {
     checkMediaEditorVideo();
   });
-  drawerObserver.observe(document.body, { childList: true, subtree: true });
+  const rootTarget = document.documentElement || document.body;
+  if (rootTarget) {
+    drawerObserver.observe(rootTarget, { childList: true, subtree: true });
+  }
 
   console.log("[WAllie - REanimated] Engine fully loaded and active.");
 })();
