@@ -62,15 +62,16 @@
         document.body.classList.remove("wallie-file-dragging");
       }
 
-      // Dispatch dragleave so React component resets isDragging state
-      const leaveEvt = new DragEvent("dragleave", { bubbles: true, cancelable: true });
-      const chatPanel = document.querySelector("#main") || document.body || document.documentElement;
-      chatPanel.dispatchEvent(leaveEvt);
-      document.dispatchEvent(leaveEvt);
-      window.dispatchEvent(leaveEvt);
+      // Close the empty media drawer if WhatsApp opened it on dragenter
+      const dm = window.require ? window.require("WAWebDrawerManager")?.DrawerManager : null;
+      if (dm && typeof dm.closeDrawerMid === "function") {
+        dm.closeDrawerMid();
+      }
 
       // Hide any lingering overlay elements
-      const overlayCandidates = document.querySelectorAll('[data-testid*="drop"], [data-testid*="drag"], [data-testid*="overlay"]');
+      const overlayCandidates = document.querySelectorAll(
+        '[data-testid*="drop"], [data-testid*="drag"], [data-testid*="overlay"], [data-animate-drawer-mid]'
+      );
       overlayCandidates.forEach((el) => {
         if ((el.textContent || "").includes("Drop files here")) {
           el.style.display = "none";
@@ -218,6 +219,12 @@
         return false;
       }
 
+      // Ensure any existing empty mid drawer (from dragenter) is closed first
+      const dm = window.require ? window.require("WAWebDrawerManager")?.DrawerManager : null;
+      if (dm && typeof dm.closeDrawerMid === "function") {
+        dm.closeDrawerMid();
+      }
+
       const utils = window.require("WAWebComposeBoxUtils");
       const cmd = window.require("WAWebCmd")?.Cmd;
       const pickerOrigin = window.require("WAWebWamEnumMediaPickerOriginType")?.MEDIA_PICKER_ORIGIN_TYPE;
@@ -230,16 +237,22 @@
         gifUrl: blobUrl
       });
 
-      cleanupDropOverlay();
+      // Small tick delay to allow existsDrawer() to reset if the drawer was just closed
+      setTimeout(() => {
+        try {
+          cleanupDropOverlay();
+          cmd.attachMediaDrawer({
+            chat: chat,
+            attachments: [gifPromise],
+            bot3pMediaInputAuthorized: false,
+            fileOrigin: (pickerOrigin && pickerOrigin.CHAT_GIF_INAPP) || 7
+          });
+          setTimeout(cleanupDropOverlay, 80);
+        } catch (innerErr) {
+          console.error("[REanimated] attachMediaDrawer error:", innerErr);
+        }
+      }, 50);
 
-      cmd.attachMediaDrawer({
-        chat: chat,
-        attachments: [gifPromise],
-        bot3pMediaInputAuthorized: false,
-        fileOrigin: (pickerOrigin && pickerOrigin.CHAT_GIF_INAPP) || 7
-      });
-
-      setTimeout(cleanupDropOverlay, 50);
       return true;
     } catch (e) {
       console.error("[REanimated] attach error:", e);
@@ -289,10 +302,6 @@
     }
   }, true); // Use CAPTURE phase so this fires before WAllie's bubble drop handler!
 
-  // Drag overlay cleanup handlers
-  window.addEventListener("dragleave", cleanupDropOverlay, true);
-  window.addEventListener("dragend", cleanupDropOverlay, true);
-
   // 2. WEBPACK MODULE HOOKS WITH RESILIENT RETRY POLLING
   function initWebpackHooks() {
     function tryHook() {
@@ -301,59 +310,12 @@
 
         let allHooked = true;
 
-        // Hook WAWebEventFiles.getFiles
-        try {
-          const EventFiles = window.require("WAWebEventFiles");
-          if (EventFiles && !EventFiles.__wallieHooked) {
-            const origGetFiles = EventFiles.getFiles;
-            EventFiles.getFiles = async function(event, r) {
-              const dt = event?.dataTransfer;
-              const files = dt?.files;
-              if (files && files.length > 0) {
-                let gifFile = null;
-                for (let i = 0; i < files.length; i++) {
-                  const f = files[i];
-                  if (f.name.toLowerCase().endsWith(".gif") || f.type === "image/gif") {
-                    gifFile = f;
-                    break;
-                  }
-                }
-
-                if (gifFile) {
-                  cleanupDropOverlay();
-                  showToast("Converting dropped GIF to native WhatsApp GIF...");
-
-                  try {
-                    const mp4Blob = await gifToMp4(gifFile, (current, total) => {
-                      showToast("Converting frames (" + current + "/" + total + ")...");
-                    });
-                    const filename = gifFile.name.replace(/\.gif$/i, ".mp4");
-                    await attachMp4AsGif(mp4Blob, filename, gifFile.name);
-                    showToast("GIF attached successfully!");
-                    cleanupDropOverlay();
-                  } catch (err) {
-                    console.error("[REanimated] Conversion failed:", err);
-                    showToast("Failed to convert GIF: " + err.message);
-                  }
-
-                  return [];
-                }
-              }
-              return origGetFiles.apply(this, arguments);
-            };
-            EventFiles.__wallieHooked = true;
-            console.log("[REanimated] WAWebEventFiles.getFiles hooked successfully!");
-          }
-        } catch (efErr) {
-          allHooked = false;
-        }
-
         // Hook AttachMedia.prototype.sendToChat
         try {
           const AttachMedia = window.require("WAWebAttachMediaModel")?.AttachMedia;
           if (AttachMedia && !AttachMedia.prototype.__wallieHooked) {
             const origSendToChat = AttachMedia.prototype.sendToChat;
-            AttachMedia.prototype.sendToChat = function(args) {
+            AttachMedia.prototype.sendToChat = function (args) {
               if (this.isGif) {
                 if (this.mediaPrep && this.mediaPrep.mediaData) {
                   this.mediaPrep.mediaData.set({
@@ -383,7 +345,7 @@
           const MediaPrep = window.require("WAWebMediaPrep");
           if (MediaPrep && !MediaPrep.prototype.__wallieHooked) {
             const origPrepSend = MediaPrep.prototype.sendToChat;
-            MediaPrep.prototype.sendToChat = function(args) {
+            MediaPrep.prototype.sendToChat = function (args) {
               if (this.mediaData && this.mediaData.isGif) {
                 this.mediaData.set({
                   isGif: true,
@@ -452,17 +414,23 @@
       }
 
       // Locate header area in media drawer
-      // Multiple resilient selector strategies:
+      // Resilient selector strategies:
       let header = null;
-      const attachContainer = document.querySelector('[data-animate-attach-media]');
+      const attachContainer = document.querySelector(
+        '[data-animate-attach-media], [data-animate-drawer-mid], [data-testid="drawer-mid"], [data-testid="media-editor"]'
+      );
       if (attachContainer) {
-        const closeBtn = attachContainer.querySelector('[aria-label="Close"], [aria-label*="Close"], [data-icon="x"], [data-icon="x-alt"], button');
-        header = closeBtn?.parentElement || attachContainer.querySelector('header') || attachContainer;
+        const closeBtn = attachContainer.querySelector(
+          '[aria-label="Close"], [aria-label*="Close"], [data-icon="x"], [data-icon="x-alt"], button'
+        );
+        header = closeBtn?.closest('header') || closeBtn?.parentElement || attachContainer.querySelector('header') || attachContainer;
       } else {
         // Fallback: search for dialog or modal popup header
-        const closeBtn = document.querySelector('[data-icon="x"]')?.closest('button') || document.querySelector('[aria-label="Close"]');
-        if (closeBtn && closeBtn.closest('[data-animate-modal-popup], [role="dialog"], [tabindex="-1"]')) {
-          header = closeBtn.parentElement;
+        const closeBtn = document.querySelector(
+          '[data-animate-drawer-mid] [data-icon="x"], [data-testid="drawer-mid"] [data-icon="x"], [data-icon="x"]'
+        )?.closest('button') || document.querySelector('[aria-label="Close"]');
+        if (closeBtn) {
+          header = closeBtn.closest('header') || closeBtn.parentElement;
         }
       }
 
