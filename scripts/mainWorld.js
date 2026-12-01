@@ -387,6 +387,19 @@
   initWebpackHooks();
 
   // 3. VIDEO / GIF TOGGLE RIBBON IN MEDIA EDITOR DRAWER
+  function updateToggleUI(container, model) {
+    const isGifStr = String(!!model.isGif);
+    if (container.dataset.isGif === isGifStr && container.childElementCount > 0) {
+      return;
+    }
+    container.dataset.isGif = isGifStr;
+    const isGif = !!model.isGif;
+    container.innerHTML =
+      '<span style="color: ' + (!isGif ? '#00a884' : '#8696a0') + ';">VIDEO</span>' +
+      '<span style="color: #667781;">/</span>' +
+      '<span style="color: ' + (isGif ? '#00a884' : '#8696a0') + ';">GIF</span>';
+  }
+
   function checkMediaEditorVideo() {
     try {
       if (typeof window.require !== "function") return;
@@ -400,12 +413,9 @@
         return;
       }
 
-      function updateToggleUI(container, model) {
-        const isGif = !!model.isGif;
-        container.innerHTML =
-          '<span style="color: ' + (!isGif ? '#00a884' : '#8696a0') + ';">VIDEO</span>' +
-          '<span style="color: #667781;">/</span>' +
-          '<span style="color: ' + (isGif ? '#00a884' : '#8696a0') + ';">GIF</span>';
+      // Ensure lazy media modules are hooked once the drawer is active
+      if (!window.__wallie_all_hooked && typeof window.__wallie_rehook === "function") {
+        window.__wallie_all_hooked = window.__wallie_rehook();
       }
 
       if (existingToggle && document.contains(existingToggle)) {
@@ -439,8 +449,10 @@
       const toggleContainer = document.createElement("div");
       toggleContainer.id = "wallie-gif-video-toggle";
       toggleContainer.style.cssText = [
-        "display: flex",
+        "display: inline-flex",
+        "width: fit-content",
         "align-items: center",
+        "vertical-align: middle",
         "gap: 6px",
         "margin-left: 16px",
         "background: rgba(255, 255, 255, 0.12)",
@@ -452,28 +464,34 @@
         "font-weight: 700",
         "letter-spacing: 0.5px",
         "border: 1px solid rgba(255,255,255,0.2)",
-        "transition: all 0.2s ease"
+        "transition: all 0.2s ease",
+        "position: relative",
+        "z-index: 10"
       ].join(";");
 
       toggleContainer.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const nextState = !active.isGif;
+        const currentChat = window.require("WAWebChatCollection")?.ChatCollection?.getActive();
+        const currentActive = currentChat?.attachMediaContents?.getActive?.();
+        if (!currentActive) return;
 
-        active.set({
+        const nextState = !currentActive.isGif;
+
+        currentActive.set({
           isGif: nextState,
           gifAttribution: nextState ? 0 : undefined,
           isVideoMuted: nextState
         });
 
-        if (active.mediaPrep && active.mediaPrep.mediaData) {
-          active.mediaPrep.mediaData.set({
+        if (currentActive.mediaPrep && currentActive.mediaPrep.mediaData) {
+          currentActive.mediaPrep.mediaData.set({
             isGif: nextState,
             gifAttribution: nextState ? 0 : undefined
           });
         }
 
-        updateToggleUI(toggleContainer, active);
+        updateToggleUI(toggleContainer, currentActive);
         showToast(nextState ? "Sending as looping GIF (no audio)" : "Sending as standard video");
       };
 
@@ -582,8 +600,14 @@
 
   // 5. OBSERVER FOR MEDIA DRAWER & DOM MUTATIONS
   // Safely observes document.documentElement (never null at document_start)
+  let drawerRafPending = false;
   const drawerObserver = new MutationObserver(() => {
-    checkMediaEditorVideo();
+    if (drawerRafPending) return;
+    drawerRafPending = true;
+    requestAnimationFrame(() => {
+      drawerRafPending = false;
+      checkMediaEditorVideo();
+    });
   });
   const rootTarget = document.documentElement || document.body;
   if (rootTarget) {
