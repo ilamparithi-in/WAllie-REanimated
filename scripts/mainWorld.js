@@ -374,7 +374,19 @@
 
   initWebpackHooks();
 
-  // 3. VIDEO / GIF TOGGLE RIBBON IN MEDIA EDITOR DRAWER
+  // 3. VIDEO / GIF TOOLBAR ICON IN MEDIA EDITOR STRIP
+  const GIF_ICON_PATH = 'M 21.86 48.93 L 25.44 48.93 L 16.95 76.05 L 13.39 76.05 Z M 40.49 57.58 L 40.49 47.91 L 46.28 47.91 L 46.28 72.99 L 40.49 72.99 L 40.49 70.38 C 39.69 71.44 38.82 72.22 37.86 72.72 C 36.90 73.21 35.80 73.46 34.55 73.46 C 32.32 73.46 30.49 72.58 29.07 70.82 C 27.64 69.05 26.92 66.77 26.92 63.99 C 26.92 61.20 27.64 58.92 29.07 57.16 C 30.49 55.39 32.32 54.51 34.55 54.51 C 35.79 54.51 36.89 54.76 37.85 55.26 C 38.81 55.76 39.69 56.53 40.49 57.58 Z M 36.69 69.27 C 37.92 69.27 38.85 68.83 39.50 67.93 C 40.16 67.02 40.49 65.71 40.49 63.99 C 40.49 62.27 40.16 60.96 39.50 60.05 C 38.85 59.15 37.92 58.69 36.69 58.69 C 35.46 58.69 34.52 59.15 33.86 60.05 C 33.21 60.96 32.89 62.27 32.89 63.99 C 32.89 65.71 33.21 67.02 33.86 67.93 C 34.52 68.83 35.46 69.27 36.69 69.27 Z M 54.09 65.27 L 60.04 59.07 L 50.95 59.07 L 50.95 54.94 L 66.69 54.94 L 66.69 58.97 L 59.95 65.96 C 61.69 66.06 63.02 66.24 63.95 66.47 C 65.30 66.83 66.44 67.61 67.37 68.83 C 68.20 69.93 68.62 71.25 68.62 72.79 C 68.62 75.17 67.71 76.98 65.89 78.21 C 64.05 79.46 61.39 80.08 57.89 80.08 C 56.66 80.08 55.42 79.98 54.19 79.79 C 52.94 79.59 51.70 79.29 50.50 78.88 L 50.50 74.10 C 51.65 74.68 52.81 75.12 53.97 75.41 C 55.10 75.71 56.22 75.86 57.33 75.86 C 58.97 75.86 60.23 75.58 61.11 75.01 C 61.98 74.43 62.42 73.61 62.42 72.55 C 62.42 71.46 61.97 70.63 61.08 70.05 C 60.18 69.50 58.86 69.22 57.11 69.22 L 54.09 69.22 Z M 85.43 69.21 L 85.43 72.99 L 72.97 72.99 L 72.97 69.21 L 76.43 69.21 L 76.43 58.72 L 72.97 58.72 L 72.97 54.94 L 85.43 54.94 L 85.43 58.72 L 82.20 58.72 L 82.20 69.21 Z M 102.84 47.91 L 102.84 51.71 L 99.65 51.71 C 98.84 51.71 98.27 51.86 97.95 52.15 C 97.63 52.44 97.47 52.95 97.47 53.69 L 97.47 54.94 L 102.40 54.94 L 102.40 59.07 L 97.47 59.07 L 97.47 72.99 L 91.70 72.99 L 91.70 59.07 L 88.83 59.07 L 88.83 54.94 L 91.70 54.94 L 91.70 53.69 C 91.70 51.72 92.25 50.27 93.34 49.33 C 94.43 48.39 96.13 47.91 98.43 47.91 Z M 111.03 48.93 L 114.61 48.93 L 106.12 76.05 L 102.56 76.05 Z';
+
+  function isMediaDrawerOpen() {
+    try {
+      const mid = window.require("WAWebDrawerManagerGlobalContext")?.getGlobalDrawerManager?.("mid");
+      if (mid && typeof mid.existsDrawer === "function" && mid.existsDrawer()) return true;
+      const chat = window.require("WAWebChatCollection")?.ChatCollection?.getActive?.();
+      if (chat?.attachMediaContents?.getActive?.()) return true;
+    } catch {}
+    return false;
+  }
+
   function updateToggleUI(container, model) {
     const isGifStr = String(!!model.isGif);
     if (container.dataset.isGif === isGifStr && container.childElementCount > 0) {
@@ -382,10 +394,32 @@
     }
     container.dataset.isGif = isGifStr;
     const isGif = !!model.isGif;
-    container.innerHTML =
-      '<span style="color: ' + (!isGif ? '#00a884' : '#8696a0') + ';">VIDEO</span>' +
-      '<span style="color: #667781;">/</span>' +
-      '<span style="color: ' + (isGif ? '#00a884' : '#8696a0') + ';">GIF</span>';
+    const btn = container.querySelector("button") || container;
+    btn.title = isGif ? "GIF mode active (click to send as video)" : "Video mode (click to send as looping GIF)";
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-pressed", isGifStr);
+    btn.style.color = isGif ? "#00a884" : "rgba(255, 255, 255, 0.6)";
+    btn.style.backgroundColor = isGif ? "rgba(0, 168, 132, 0.18)" : "transparent";
+  }
+
+  function findMediaToolbarStrip() {
+    // 1. If picture tools strip exists (image or future video tools), use it directly
+    const toolAnchor = document.querySelector('[data-testid="wds-ic-hd-settings"], [data-testid="crop-rotate-button"]');
+    if (toolAnchor && toolAnchor.parentElement) {
+      return toolAnchor.parentElement;
+    }
+
+    // 2. Video media editor top bar: [Close button, center strip container]
+    const closeBtns = document.querySelectorAll('[role="button"][aria-label="Close"], button[aria-label="Close"]');
+    for (let i = 0; i < closeBtns.length; i++) {
+      const closeBtn = closeBtns[i];
+      const topBar = closeBtn.parentElement;
+      if (topBar && topBar.children.length >= 2 && closeBtn.getBoundingClientRect().x > 300) {
+        const centerSlot = topBar.children[1];
+        if (centerSlot) return centerSlot;
+      }
+    }
+    return null;
   }
 
   function checkMediaEditorVideo() {
@@ -395,6 +429,12 @@
       const c = chat?.attachMediaContents;
       const active = c?.getActive?.();
       const existingToggle = document.getElementById("wallie-gif-video-toggle");
+
+      // Keep composer URL bubble hidden while media drawer is open
+      const badge = document.getElementById("wallie-gif-selector-badge");
+      if (badge && !badge.__isLoading && isMediaDrawerOpen()) {
+        badge.style.display = "none";
+      }
 
       if (!active || active.type !== "video") {
         if (existingToggle) existingToggle.remove();
@@ -411,53 +451,49 @@
         return;
       }
 
-      // Locate header area in media drawer
-      // Resilient selector strategies:
-      let header = null;
-      const attachContainer = document.querySelector(
-        '[data-animate-attach-media], [data-animate-drawer-mid], [data-testid="drawer-mid"], [data-testid="media-editor"]'
-      );
-      if (attachContainer) {
-        const closeBtn = attachContainer.querySelector(
-          '[aria-label="Close"], [aria-label*="Close"], [data-icon="x"], [data-icon="x-alt"], button'
-        );
-        header = closeBtn?.closest('header') || closeBtn?.parentElement || attachContainer.querySelector('header') || attachContainer;
-      } else {
-        // Fallback: search for dialog or modal popup header
-        const closeBtn = document.querySelector(
-          '[data-animate-drawer-mid] [data-icon="x"], [data-testid="drawer-mid"] [data-icon="x"], [data-icon="x"]'
-        )?.closest('button') || document.querySelector('[aria-label="Close"]');
-        if (closeBtn) {
-          header = closeBtn.closest('header') || closeBtn.parentElement;
-        }
-      }
+      const strip = findMediaToolbarStrip();
+      if (!strip) return;
 
-      if (!header) return;
-
-      const toggleContainer = document.createElement("div");
-      toggleContainer.id = "wallie-gif-video-toggle";
-      toggleContainer.style.cssText = [
+      const wrapper = document.createElement("div");
+      wrapper.id = "wallie-gif-video-toggle";
+      wrapper.style.cssText = [
         "display: inline-flex",
-        "width: fit-content",
         "align-items: center",
-        "vertical-align: middle",
-        "gap: 6px",
-        "margin-left: 16px",
-        "background: rgba(255, 255, 255, 0.12)",
-        "padding: 5px 14px",
-        "border-radius: 16px",
-        "cursor: pointer",
-        "user-select: none",
-        "font-size: 13px",
-        "font-weight: 700",
-        "letter-spacing: 0.5px",
-        "border: 1px solid rgba(255,255,255,0.2)",
-        "transition: all 0.2s ease",
-        "position: relative",
-        "z-index: 10"
+        "justify-content: center",
+        "flex: none"
       ].join(";");
 
-      toggleContainer.onclick = (e) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "button");
+      btn.tabIndex = 0;
+      btn.style.cssText = [
+        "min-width: 52px",
+        "height: 36px",
+        "border-radius: 18px",
+        "border: none",
+        "background: transparent",
+        "display: inline-flex",
+        "align-items: center",
+        "justify-content: center",
+        "cursor: pointer",
+        "padding: 0 8px",
+        "outline: none",
+        "transition: background-color 0.15s ease, color 0.15s ease"
+      ].join(";");
+
+      btn.innerHTML = '<span aria-hidden="true" style="display:flex;align-items:center;justify-content:center;"><svg viewBox="12 46 104 36" width="40" height="15" fill="currentColor"><path d="' + GIF_ICON_PATH + '"/></svg></span>';
+
+      btn.onmouseenter = () => {
+        const isGif = wrapper.dataset.isGif === "true";
+        btn.style.backgroundColor = isGif ? "rgba(0, 168, 132, 0.28)" : "rgba(255, 255, 255, 0.1)";
+      };
+      btn.onmouseleave = () => {
+        const isGif = wrapper.dataset.isGif === "true";
+        btn.style.backgroundColor = isGif ? "rgba(0, 168, 132, 0.18)" : "transparent";
+      };
+
+      btn.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
         const currentChat = window.require("WAWebChatCollection")?.ChatCollection?.getActive();
@@ -479,25 +515,26 @@
           });
         }
 
-        updateToggleUI(toggleContainer, currentActive);
+        updateToggleUI(wrapper, currentActive);
         showToast(nextState ? "Sending as looping GIF (no audio)" : "Sending as standard video");
       };
 
-      updateToggleUI(toggleContainer, active);
-      header.appendChild(toggleContainer);
+      wrapper.appendChild(btn);
+      updateToggleUI(wrapper, active);
+      strip.appendChild(wrapper);
     } catch (e) {
       console.warn("[REanimated] checkMediaEditorVideo error:", e);
     }
   }
 
-  // 4. COMPOSER URL DETECTION + INTERACTIVE PROGRESS BUTTON
-  const SPINNER_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="animation: wallie-spin 0.8s linear infinite;"><style>@keyframes wallie-spin { 100% { transform: rotate(360deg); } }</style><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>';
-  const GIF_ICON_SVG = '<svg width="18" height="18" viewBox="0 0 128 128" fill="currentColor"><path d="M 21.86 48.93 L 25.44 48.93 L 16.95 76.05 L 13.39 76.05 Z M 40.49 57.58 L 40.49 47.91 L 46.28 47.91 L 46.28 72.99 L 40.49 72.99 L 40.49 70.38 C 39.69 71.44 38.82 72.22 37.86 72.72 C 36.90 73.21 35.80 73.46 34.55 73.46 C 32.32 73.46 30.49 72.58 29.07 70.82 C 27.64 69.05 26.92 66.77 26.92 63.99 C 26.92 61.20 27.64 58.92 29.07 57.16 C 30.49 55.39 32.32 54.51 34.55 54.51 C 35.79 54.51 36.89 54.76 37.85 55.26 C 38.81 55.76 39.69 56.53 40.49 57.58 Z M 36.69 69.27 C 37.92 69.27 38.85 68.83 39.50 67.93 C 40.16 67.02 40.49 65.71 40.49 63.99 C 40.49 62.27 40.16 60.96 39.50 60.05 C 38.85 59.15 37.92 58.69 36.69 58.69 C 35.46 58.69 34.52 59.15 33.86 60.05 C 33.21 60.96 32.89 62.27 32.89 63.99 C 32.89 65.71 33.21 67.02 33.86 67.93 C 34.52 68.83 35.46 69.27 36.69 69.27 Z M 54.09 65.27 L 60.04 59.07 L 50.95 59.07 L 50.95 54.94 L 66.69 54.94 L 66.69 58.97 L 59.95 65.96 C 61.69 66.06 63.02 66.24 63.95 66.47 C 65.30 66.83 66.44 67.61 67.37 68.83 C 68.20 69.93 68.62 71.25 68.62 72.79 C 68.62 75.17 67.71 76.98 65.89 78.21 C 64.05 79.46 61.39 80.08 57.89 80.08 C 56.66 80.08 55.42 79.98 54.19 79.79 C 52.94 79.59 51.70 79.29 50.50 78.88 L 50.50 74.10 C 51.65 74.68 52.81 75.12 53.97 75.41 C 55.10 75.71 56.22 75.86 57.33 75.86 C 58.97 75.86 60.23 75.58 61.11 75.01 C 61.98 74.43 62.42 73.61 62.42 72.55 C 62.42 71.46 61.97 70.63 61.08 70.05 C 60.18 69.50 58.86 69.22 57.11 69.22 L 54.09 69.22 Z M 85.43 69.21 L 85.43 72.99 L 72.97 72.99 L 72.97 69.21 L 76.43 69.21 L 76.43 58.72 L 72.97 58.72 L 72.97 54.94 L 85.43 54.94 L 85.43 58.72 L 82.20 58.72 L 82.20 69.21 Z M 102.84 47.91 L 102.84 51.71 L 99.65 51.71 C 98.84 51.71 98.27 51.86 97.95 52.15 C 97.63 52.44 97.47 52.95 97.47 53.69 L 97.47 54.94 L 102.40 54.94 L 102.40 59.07 L 97.47 59.07 L 97.47 72.99 L 91.70 72.99 L 91.70 59.07 L 88.83 59.07 L 88.83 54.94 L 91.70 54.94 L 91.70 53.69 C 91.70 51.72 92.25 50.27 93.34 49.33 C 94.43 48.39 96.13 47.91 98.43 47.91 Z M 111.03 48.93 L 114.61 48.93 L 106.12 76.05 L 102.56 76.05 Z"/></svg>';
+  // 4. COMPOSER URL DETECTION + FLOATING TEXT-TOOLS BUBBLE
+  const SPINNER_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="animation: wallie-spin 0.8s linear infinite;"><style>@keyframes wallie-spin { 100% { transform: rotate(360deg); } }</style><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>';
+  const GIF_ICON_SVG = '<svg width="34" height="13" viewBox="12 46 104 36" fill="currentColor"><path d="' + GIF_ICON_PATH + '"/></svg>';
 
   function checkComposerText() {
     const composer = document.querySelector('footer [contenteditable="true"]');
     let badge = document.getElementById("wallie-gif-selector-badge");
-    if (!composer) {
+    if (!composer || isMediaDrawerOpen()) {
       if (badge && !badge.__isLoading) badge.style.display = "none";
       return;
     }
@@ -510,46 +547,69 @@
       if (!badge) {
         badge = document.createElement("div");
         badge.id = "wallie-gif-selector-badge";
+        badge.setAttribute("role", "menu");
         badge.style.cssText = [
           "position: fixed",
-          "bottom: 84px",
-          "right: 28px",
-          "z-index: 999999",
-          "background: #00a884",
-          "color: #ffffff",
-          "padding: 8px 18px",
-          "border-radius: 20px",
+          "z-index: 300",
+          "background: rgb(22, 23, 23)",
+          "color: rgb(250, 250, 250)",
+          "padding: 4px",
+          "border-radius: 9999px",
+          "border: 1px solid rgba(255, 255, 255, 0.1)",
+          "box-shadow: 0 12px 16px -4px rgba(10, 10, 10, 0.1), 0 2px 8px rgba(0, 0, 0, 0.35)",
           "font-family: inherit",
-          "font-size: 14px",
-          "font-weight: 600",
-          "cursor: pointer",
-          "box-shadow: 0 4px 14px rgba(0,0,0,0.3)",
           "display: flex",
-          "align-items: center",
-          "gap: 8px",
-          "transition: all 0.2s ease"
+          "align-items: center"
         ].join(";");
 
-        badge.innerHTML = GIF_ICON_SVG + '<span>Attach as GIF</span>';
-        badge.onmouseenter = () => { if (!badge.__isLoading) badge.style.transform = "scale(1.05)"; };
-        badge.onmouseleave = () => { if (!badge.__isLoading) badge.style.transform = "scale(1.0)"; };
+        const innerBtn = document.createElement("button");
+        innerBtn.type = "button";
+        innerBtn.style.cssText = [
+          "height: 32px",
+          "padding: 0 12px",
+          "border-radius: 9999px",
+          "border: none",
+          "background: transparent",
+          "color: rgb(250, 250, 250)",
+          "font-family: inherit",
+          "font-size: 13px",
+          "font-weight: 500",
+          "cursor: pointer",
+          "display: inline-flex",
+          "align-items: center",
+          "gap: 6px",
+          "transition: background-color 0.15s ease"
+        ].join(";");
+        innerBtn.innerHTML = GIF_ICON_SVG + '<span>Attach as GIF</span>';
+        innerBtn.onmouseenter = () => { if (!badge.__isLoading) innerBtn.style.backgroundColor = "rgba(255, 255, 255, 0.1)"; };
+        innerBtn.onmouseleave = () => { innerBtn.style.backgroundColor = "transparent"; };
+        badge.appendChild(innerBtn);
+
         const targetParent = document.body || document.documentElement;
         targetParent.appendChild(badge);
       }
 
+      const compRect = composer.getBoundingClientRect();
+      if (compRect.width > 0 && compRect.height > 0) {
+        badge.style.top = Math.max(8, Math.round(compRect.top - 48)) + "px";
+        badge.style.right = Math.max(16, Math.round(window.innerWidth - compRect.right)) + "px";
+        badge.style.bottom = "auto";
+      }
+
       badge.style.display = "flex";
-      badge.onclick = async (e) => {
+      const innerBtn = badge.querySelector("button") || badge;
+      innerBtn.onclick = async (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (badge.__isLoading) return;
 
         badge.__isLoading = true;
-        badge.style.pointerEvents = "none";
-        badge.style.opacity = "0.9";
-        badge.style.transform = "scale(1.0)";
+        innerBtn.style.pointerEvents = "none";
+        innerBtn.style.opacity = "0.85";
+        innerBtn.style.backgroundColor = "transparent";
 
-        function setButtonState(icon, text) {
-          badge.innerHTML = icon + '<span>' + text + '</span>';
+        function setButtonState(icon, label) {
+          innerBtn.innerHTML = icon + '<span>' + label + '</span>';
         }
 
         setButtonState(SPINNER_SVG, "Downloading GIF...");
@@ -573,9 +633,12 @@
           showToast("Failed to attach GIF from URL: " + fetchErr.message);
         } finally {
           badge.__isLoading = false;
-          badge.style.pointerEvents = "auto";
-          badge.style.opacity = "1";
+          innerBtn.style.pointerEvents = "auto";
+          innerBtn.style.opacity = "1";
           setButtonState(GIF_ICON_SVG, "Attach as GIF");
+          if (isMediaDrawerOpen()) {
+            badge.style.display = "none";
+          }
         }
       };
     } else {
