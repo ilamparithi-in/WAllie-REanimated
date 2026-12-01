@@ -62,21 +62,15 @@
         document.body.classList.remove("wallie-file-dragging");
       }
 
-      // Close the empty media drawer if WhatsApp opened it on dragenter
-      const dm = window.require ? window.require("WAWebDrawerManager")?.DrawerManager : null;
-      if (dm && typeof dm.closeDrawerMid === "function") {
-        dm.closeDrawerMid();
-      }
-
-      // Hide any lingering overlay elements
-      const overlayCandidates = document.querySelectorAll(
-        '[data-testid*="drop"], [data-testid*="drag"], [data-testid*="overlay"], [data-animate-drawer-mid]'
-      );
-      overlayCandidates.forEach((el) => {
-        if ((el.textContent || "").includes("Drop files here")) {
-          el.style.display = "none";
+      // Close the empty media drawer ONLY if WhatsApp opened it on dragenter with no active media
+      const chat = window.require ? window.require("WAWebChatCollection")?.ChatCollection?.getActive() : null;
+      const hasActiveMedia = Boolean(chat?.attachMediaContents?.getActive?.());
+      if (!hasActiveMedia) {
+        const dm = window.require ? window.require("WAWebDrawerManager")?.DrawerManager : null;
+        if (dm && typeof dm.closeDrawerMid === "function") {
+          dm.closeDrawerMid();
         }
-      });
+      }
     } catch (err) {}
   }
 
@@ -219,11 +213,8 @@
         return false;
       }
 
-      // Ensure any existing empty mid drawer (from dragenter) is closed first
-      const dm = window.require ? window.require("WAWebDrawerManager")?.DrawerManager : null;
-      if (dm && typeof dm.closeDrawerMid === "function") {
-        dm.closeDrawerMid();
-      }
+      // Ensure any existing empty mid drawer (from dragenter) is closed before opening
+      cleanupDropOverlay();
 
       const utils = window.require("WAWebComposeBoxUtils");
       const cmd = window.require("WAWebCmd")?.Cmd;
@@ -237,17 +228,15 @@
         gifUrl: blobUrl
       });
 
-      // Small tick delay to allow existsDrawer() to reset if the drawer was just closed
+      // Small tick delay to allow existsDrawer() to reset if an empty drawer was just closed
       setTimeout(() => {
         try {
-          cleanupDropOverlay();
           cmd.attachMediaDrawer({
             chat: chat,
             attachments: [gifPromise],
             bot3pMediaInputAuthorized: false,
             fileOrigin: (pickerOrigin && pickerOrigin.CHAT_GIF_INAPP) || 7
           });
-          setTimeout(cleanupDropOverlay, 80);
         } catch (innerErr) {
           console.error("[REanimated] attachMediaDrawer error:", innerErr);
         }
@@ -295,7 +284,6 @@
       const filename = gifFile.name.replace(/\.gif$/i, ".mp4");
       await attachMp4AsGif(mp4Blob, filename, gifFile.name);
       showToast("GIF attached successfully!");
-      cleanupDropOverlay();
     } catch (err) {
       console.error("[REanimated] Conversion failed:", err);
       showToast("Failed to convert GIF: " + err.message);
