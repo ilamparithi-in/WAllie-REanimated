@@ -422,6 +422,47 @@
     return null;
   }
 
+  function getPreviewVideos(active) {
+    const videos = Array.from(document.querySelectorAll("[data-animate-attach-media] video"));
+    if (active?.fullPreview) {
+      const matching = videos.filter((v) => v.src === active.fullPreview);
+      if (matching.length > 0) return matching;
+    }
+    return videos;
+  }
+
+  function syncPreviewVideoMute(active) {
+    if (!active || active.type !== "video") return;
+    const isGif = !!active.isGif;
+    const videos = getPreviewVideos(active);
+
+    for (const video of videos) {
+      if (!video.__wallieMuteGuardAttached) {
+        video.__wallieMuteGuardAttached = true;
+        const enforceIfGif = () => {
+          const currentChat = window.require?.("WAWebChatCollection")?.ChatCollection?.getActive?.();
+          const currentActive = currentChat?.attachMediaContents?.getActive?.();
+          if (currentActive?.type === "video" && currentActive?.isGif && !video.muted) {
+            video.muted = true;
+          }
+        };
+        video.addEventListener("volumechange", enforceIfGif);
+        video.addEventListener("play", enforceIfGif);
+        video.addEventListener("loadeddata", enforceIfGif);
+      }
+
+      if (isGif) {
+        if (!video.muted) {
+          video.muted = true;
+        }
+        video.__wallieGifMuted = true;
+      } else if (video.__wallieGifMuted) {
+        video.__wallieGifMuted = false;
+        video.muted = false;
+      }
+    }
+  }
+
   function checkMediaEditorVideo() {
     try {
       if (typeof window.require !== "function") return;
@@ -440,6 +481,8 @@
         if (existingToggle) existingToggle.remove();
         return;
       }
+
+      syncPreviewVideoMute(active);
 
       // Ensure lazy media modules are hooked once the drawer is active
       if (!window.__wallie_all_hooked && typeof window.__wallie_rehook === "function") {
@@ -516,6 +559,7 @@
         }
 
         updateToggleUI(wrapper, currentActive);
+        syncPreviewVideoMute(currentActive);
         showToast(nextState ? "Sending as looping GIF (no audio)" : "Sending as standard video");
       };
 
